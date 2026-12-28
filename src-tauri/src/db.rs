@@ -171,6 +171,29 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_clips_batch(&self, ids: &[i64]) -> Result<usize> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut removed = 0usize;
+        for &id in ids {
+            let thumb: Option<String> = tx
+                .query_row("SELECT thumb_path FROM clips WHERE id = ?1", params![id], |r| {
+                    r.get(0)
+                })
+                .ok()
+                .flatten();
+            if let Some(p) = thumb {
+                let path = std::path::Path::new(&p);
+                if path.starts_with(&self.media_dir) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            removed += tx.execute("DELETE FROM clips WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     pub fn clear_all(&self) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM clips", [])?;

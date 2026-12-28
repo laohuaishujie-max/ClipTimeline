@@ -332,6 +332,11 @@ fn delete_clip(state: State<AppState>, id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn delete_clips_batch(state: State<AppState>, ids: Vec<i64>) -> Result<usize, String> {
+    state.db.delete_clips_batch(&ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn clear_all_clips(state: State<AppState>) -> Result<(), String> {
     state.db.clear_all().map_err(|e| e.to_string())
 }
@@ -425,19 +430,20 @@ fn toggle_main_window(app: &AppHandle) {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_dark_titlebar(window: &tauri::WebviewWindow) {
+fn apply_titlebar_color(window: &tauri::WebviewWindow, dark: bool, r: u8, g: u8, b: u8) {
     use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
     const DWMWA_CAPTION_COLOR: u32 = 35;
+    const DWMWA_TEXT_COLOR: u32 = 36;
 
     if let Ok(hwnd) = window.hwnd() {
-        let dark: i32 = 1;
-        // COLORREF is 0x00BBGGRR -> #101318
-        let caption_color: u32 = 0x00181310;
+        let dark_val: i32 = if dark { 1 } else { 0 };
+        let caption_color: u32 = (r as u32) | ((g as u32) << 8) | ((b as u32) << 16);
+        let text_color: u32 = if dark { 0x00F7F5F5 } else { 0x001F1D1D };
         unsafe {
             DwmSetWindowAttribute(
                 hwnd.0 as _,
                 DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-                &dark as *const _ as *const _,
+                &dark_val as *const _ as *const _,
                 std::mem::size_of::<i32>() as u32,
             );
             DwmSetWindowAttribute(
@@ -446,8 +452,24 @@ fn apply_dark_titlebar(window: &tauri::WebviewWindow) {
                 &caption_color as *const _ as *const _,
                 std::mem::size_of::<u32>() as u32,
             );
+            DwmSetWindowAttribute(
+                hwnd.0 as _,
+                DWMWA_TEXT_COLOR,
+                &text_color as *const _ as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
         }
     }
+}
+
+#[tauri::command]
+fn set_titlebar_theme(app: AppHandle, dark: bool, r: u8, g: u8, b: u8) {
+    #[cfg(target_os = "windows")]
+    if let Some(win) = app.get_webview_window("main") {
+        apply_titlebar_color(&win, dark, r, g, b);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, dark, r, g, b);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -483,10 +505,10 @@ pub fn run() {
                 current_shortcut: Mutex::new(saved_shortcut.clone()),
             });
 
-            // Apply seamless dark Windows title bar
+            // Apply default Space Gray dark title bar
             #[cfg(target_os = "windows")]
             if let Some(win) = app.get_webview_window("main") {
-                apply_dark_titlebar(&win);
+                apply_titlebar_color(&win, true, 0x1e, 0x1e, 0x20);
             }
 
             // Start background clipboard listener
@@ -551,11 +573,13 @@ pub fn run() {
             read_image_data_url,
             copy_clip_to_clipboard,
             delete_clip,
+            delete_clips_batch,
             clear_all_clips,
             open_file_location,
             get_global_shortcut,
             update_global_shortcut,
             hide_window,
+            set_titlebar_theme,
             get_autostart,
             set_autostart
         ])

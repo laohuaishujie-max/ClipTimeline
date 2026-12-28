@@ -1,7 +1,7 @@
 {
   "name": "cliptimeline",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.5",
   "type": "module",
   "description": "A timeline-based clipboard manager inspired by professional video editing software.",
   "scripts": {

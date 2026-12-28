@@ -21,6 +21,14 @@ const GUIDE_STEPS = [
   }
 ];
 
+const THEMES = [
+  { id: "spacegray", label: "深空灰", swatch: "#1e1e20", defaultAccent: "#0a84ff", dark: true,  rgb: [30, 30, 32] },
+  { id: "titanium",  label: "钛金属", swatch: "#22211f", defaultAccent: "#b4a794", dark: true,  rgb: [34, 33, 31] },
+  { id: "silver",    label: "银雾白", swatch: "#f5f5f7", defaultAccent: "#007aff", dark: false, rgb: [255, 255, 255] },
+  { id: "midnight",  label: "午夜蓝", swatch: "#141b29", defaultAccent: "#5e9eff", dark: true,  rgb: [20, 27, 41] },
+  { id: "sage",      label: "鼠尾草", swatch: "#1b211e", defaultAccent: "#6fcf97", dark: true,  rgb: [27, 33, 30] }
+] as const;
+
 function TrackIcon({ type, color }: { type: ClipType; color: string }) {
   const props = {
     className: "icon-svg",
@@ -80,6 +88,11 @@ function fmtClock(ts: number) {
 export default function App() {
   const [clips, setClips] = useState<Clip[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [multiSelected, setMultiSelected] = useState<Set<number>>(new Set());
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const marqueeRef = useRef<{ active: boolean; x1: number; y1: number; x2: number; y2: number }>({
+    active: false, x1: 0, y1: 0, x2: 0, y2: 0
+  });
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [playheadTime, setPlayheadTime] = useState<number>(Date.now());
   const [queue, setQueue] = useState<number[]>([]);
@@ -98,6 +111,30 @@ export default function App() {
       return true;
     }
   });
+  const [theme, setTheme] = useState<string>(() => {
+    try { return localStorage.getItem("cliptimeline_theme") || "spacegray"; } catch { return "spacegray"; }
+  });
+  const [accentColor, setAccentColor] = useState<string>(() => {
+    try { return localStorage.getItem("cliptimeline_accent") || "#0a84ff"; } catch { return "#0a84ff"; }
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.setProperty("--accent", accentColor);
+    const meta = THEMES.find((t) => t.id === theme) || THEMES[0];
+    invoke("set_titlebar_theme", {
+      dark: meta.dark,
+      r: meta.rgb[0],
+      g: meta.rgb[1],
+      b: meta.rgb[2]
+    }).catch(() => {});
+    try {
+      localStorage.setItem("cliptimeline_theme", theme);
+      localStorage.setItem("cliptimeline_accent", accentColor);
+    } catch {
+      // ignore
+    }
+  }, [theme, accentColor]);
   const [zoom, setZoom] = useState(1.0);
   const [toast, setToast] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -115,6 +152,10 @@ export default function App() {
   const vpRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const scrubbingRef = useRef(false);
+  const middlePanRef = useRef<{ active: boolean; startX: number; scrollLeft: number }>({
+    active: false, startX: 0, scrollLeft: 0
+  });
+  const [middlePanning, setMiddlePanning] = useState(false);
   const toastTimer = useRef<number | null>(null);
 
   const showToast = (msg: string) => {
@@ -230,8 +271,9 @@ export default function App() {
     return max;
   }, [uniformLayout, visibleClips]);
 
-  const uniformCardW = Math.round(Math.max(124, Math.min(240, 162 * (0.78 + zoom * 0.22))));
-  const uniformGap = 8;
+  const uniformCardW = Math.round(Math.max(108, Math.min(340, 152 * (0.55 + zoom * 0.45))));
+  const laneHeight = Math.round(Math.max(38, Math.min(82, 42 + zoom * 9)));
+  const uniformGap = Math.max(4, Math.round(6 + zoom * 1.5));
   const canvasWidth = uniformLayout
     ? Math.max(vpWidth, 32 + maxLaneCount * (uniformCardW + uniformGap) + 32)
     : Math.max(vpWidth, Math.round(vpWidth * zoom));
@@ -274,6 +316,22 @@ export default function App() {
       showToast("已删除该片段");
     } catch (e) {
       showToast(`删除失败：${String(e)}`);
+    }
+  };
+
+  const deleteSelectedBatch = async () => {
+    const ids = Array.from(multiSelected);
+    if (ids.length === 0) return;
+    try {
+      const removed = await invoke<number>("delete_clips_batch", { ids });
+      const idSet = new Set(ids);
+      setClips((prev) => prev.filter((c) => !idSet.has(c.id)));
+      setQueue((prev) => prev.filter((q) => !idSet.has(q)));
+      if (selectedId != null && idSet.has(selectedId)) setSelectedId(null);
+      setMultiSelected(new Set());
+      showToast(`已批量删除 ${removed} 条片段`);
+    } catch (e) {
+      showToast(`批量删除失败：${String(e)}`);
     }
   };
 
@@ -338,22 +396,35 @@ export default function App() {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === "ArrowLeft") { e.preventDefault(); stepClip(-1); }
       else if (e.key === "ArrowRight") { e.preventDefault(); stepClip(1); }
-      else if (
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        const allIds = visibleClips.filter((c) => isTrackVisible(c.clip_type)).map((c) => c.id);
+        if (allIds.length > 0) {
+          setMultiSelected(new Set(allIds));
+          showToast(`已全选 ${allIds.length} 条片段`);
+        }
+      } else if (
         (e.key === "Enter" ||
           ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "c" || e.key.toLowerCase() === "v"))) &&
         selectedId != null
       ) {
         e.preventDefault();
         copyClip(selectedId);
-      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedId != null) {
-        e.preventDefault();
-        deleteClip(selectedId);
+      } else if ((e.key === "Delete" || e.key === "Backspace")) {
+        if (multiSelected.size > 0) {
+          e.preventDefault();
+          deleteSelectedBatch();
+        } else if (selectedId != null) {
+          e.preventDefault();
+          deleteClip(selectedId);
+        }
       } else if (e.key.toLowerCase() === "q" && selectedId != null) {
         toggleQueue(selectedId);
       } else if (e.key === "Escape") {
         setGuideOpen(false);
         setSettingsOpen(false);
         setSoloTrack(null);
+        setMultiSelected(new Set());
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -376,9 +447,51 @@ export default function App() {
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
+      if (middlePanRef.current.active && vpRef.current) {
+        const dx = e.clientX - middlePanRef.current.startX;
+        vpRef.current.scrollLeft = middlePanRef.current.scrollLeft - dx;
+        return;
+      }
       if (scrubbingRef.current) handleRulerScrub(e.clientX);
+      if (marqueeRef.current.active && canvasRef.current) {
+        const rect = canvasRef.current.getBoundingClientRect();
+        const x2 = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const y2 = Math.max(28, Math.min(rect.height, e.clientY - rect.top));
+        marqueeRef.current = { ...marqueeRef.current, x2, y2 };
+        setMarquee({ x1: marqueeRef.current.x1, y1: marqueeRef.current.y1, x2, y2 });
+
+        // Compute intersecting clip blocks in real time
+        const left = Math.min(marqueeRef.current.x1, x2);
+        const right = Math.max(marqueeRef.current.x1, x2);
+        const top = Math.min(marqueeRef.current.y1, y2);
+        const bottom = Math.max(marqueeRef.current.y1, y2);
+
+        const hitIds = new Set<number>();
+        canvasRef.current.querySelectorAll<HTMLElement>(".clip[data-clip-id]").forEach((el) => {
+          const er = el.getBoundingClientRect();
+          const elL = er.left - rect.left;
+          const elR = er.right - rect.left;
+          const elT = er.top - rect.top;
+          const elB = er.bottom - rect.top;
+          if (elR >= left && elL <= right && elB >= top && elT <= bottom) {
+            const id = Number(el.dataset.clipId);
+            if (!Number.isNaN(id)) hitIds.add(id);
+          }
+        });
+        setMultiSelected(hitIds);
+      }
     };
-    const onUp = () => { scrubbingRef.current = false; };
+    const onUp = () => {
+      scrubbingRef.current = false;
+      if (middlePanRef.current.active) {
+        middlePanRef.current.active = false;
+        setMiddlePanning(false);
+      }
+      if (marqueeRef.current.active) {
+        marqueeRef.current.active = false;
+        setMarquee(null);
+      }
+    };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
@@ -515,7 +628,7 @@ export default function App() {
                 <div>在任意软件里按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制文字、链接、图片或视频，这里会自动出现</div>
               </div>
             ) : (
-              <div className="preview-card">
+              <div className="preview-card" key={activeClip.id}>
                 {activeClip.clip_type === "image" ? (
                   <div
                     className="preview-stage preview-zoomable"
@@ -723,9 +836,17 @@ export default function App() {
           </div>
 
           <div className="tl-group mono-dim">
-            <span><kbd>Ctrl+C/V</kbd> 复制</span>
-            <span><kbd>Del</kbd> 删除</span>
-            <span><kbd>Q</kbd> 队列</span>
+            {multiSelected.size > 0 && (
+              <div className="batch-bar">
+                <span className="batch-count">已选 {multiSelected.size} 条</span>
+                <button className="batch-del-btn" onClick={deleteSelectedBatch}>
+                  批量删除 (Del)
+                </button>
+                <button className="ghost-btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={() => setMultiSelected(new Set())}>
+                  取消
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="tl-group">
@@ -733,17 +854,17 @@ export default function App() {
             <input
               type="range"
               min={0.5}
-              max={6}
-              step={0.1}
+              max={4.0}
+              step={0.05}
               value={zoom}
               onChange={(e) => setZoom(Number(e.target.value))}
             />
-            <button className="icon-btn" style={{ width: 24, height: 24 }} onClick={() => setZoom((z) => Math.min(6, z * 1.25))}>+</button>
+            <button className="icon-btn" style={{ width: 24, height: 24 }} onClick={() => setZoom((z) => Math.min(4.0, z * 1.2))}>+</button>
             <span className="mono-dim zoom-readout">{zoom.toFixed(1)}×</span>
           </div>
         </div>
 
-        <div className="timeline-grid">
+        <div className="timeline-grid" style={{ ["--lane-h" as string]: `${laneHeight}px` }}>
           <div className="track-headers">
             <div className="ruler-corner">
               <span className="mono-dim">轨道</span>
@@ -801,17 +922,49 @@ export default function App() {
           <div
             className="timeline-viewport"
             ref={vpRef}
-            onWheel={(e) => {
-              if (e.altKey || e.ctrlKey) {
+            style={{ cursor: middlePanning ? "grabbing" : undefined }}
+            onMouseDown={(e) => {
+              if (e.button === 1 && vpRef.current) {
                 e.preventDefault();
-                setZoom((z) => Math.max(0.5, Math.min(6, z * (e.deltaY < 0 ? 1.18 : 0.85))));
-              } else if (e.shiftKey && vpRef.current) {
+                middlePanRef.current = {
+                  active: true,
+                  startX: e.clientX,
+                  scrollLeft: vpRef.current.scrollLeft
+                };
+                setMiddlePanning(true);
+              }
+            }}
+            onWheel={(e) => {
+              if (e.shiftKey && vpRef.current) {
                 e.preventDefault();
                 vpRef.current.scrollLeft += e.deltaY;
+              } else if (Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+                // Plain mouse wheel zooms the entire timeline smoothly!
+                e.preventDefault();
+                setZoom((z) => {
+                  const next = Math.max(0.5, Math.min(4.0, z * (e.deltaY < 0 ? 1.15 : 0.87)));
+                  return Number(next.toFixed(2));
+                });
               }
             }}
           >
-            <div className="timeline-canvas" ref={canvasRef} style={{ width: canvasWidth }}>
+            <div
+              className="timeline-canvas"
+              ref={canvasRef}
+              style={{ width: canvasWidth }}
+              onMouseDown={(e) => {
+                if (e.button !== 0) return;
+                const target = e.target as HTMLElement;
+                if (target.closest(".clip") || target.closest(".time-ruler")) return;
+                if (!canvasRef.current) return;
+                const rect = canvasRef.current.getBoundingClientRect();
+                const x1 = e.clientX - rect.left;
+                const y1 = Math.max(28, e.clientY - rect.top);
+                marqueeRef.current = { active: true, x1, y1, x2: x1, y2: y1 };
+                setMarquee({ x1, y1, x2: x1, y2: y1 });
+                setMultiSelected(new Set());
+              }}
+            >
               <div
                 className="time-ruler"
                 onMouseDown={(e) => {
@@ -854,7 +1007,8 @@ export default function App() {
                       return (
                         <div
                           key={c.id}
-                          className={`clip type-${c.clip_type} ${c.id === selectedId ? "selected" : ""} ${w < 68 ? "compact" : ""}`}
+                          data-clip-id={c.id}
+                          className={`clip type-${c.clip_type} ${c.id === selectedId ? "selected" : ""} ${multiSelected.has(c.id) ? "multi-selected" : ""} ${w < 68 ? "compact" : ""}`}
                           style={{
                             left: x,
                             width: w,
@@ -862,7 +1016,20 @@ export default function App() {
                             ["--clip-soft" as string]: track.soft
                           }}
                           title={`${c.title} · ${c.source_app} · ${fmtClock(c.created_at)}`}
-                          onClick={() => { setSelectedId(c.id); setPlayheadTime(c.created_at); }}
+                          onClick={(e) => {
+                            if (e.ctrlKey || e.metaKey) {
+                              setMultiSelected((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(c.id)) next.delete(c.id);
+                                else next.add(c.id);
+                                return next;
+                              });
+                              return;
+                            }
+                            setMultiSelected(new Set());
+                            setSelectedId(c.id);
+                            setPlayheadTime(c.created_at);
+                          }}
                           onDoubleClick={() => copyClip(c.id)}
                           onMouseEnter={() => setHoveredId(c.id)}
                         >
@@ -891,6 +1058,18 @@ export default function App() {
                   <div className="playhead-line" />
                 </div>
               )}
+
+              {marquee && (
+                <div
+                  className="marquee-box"
+                  style={{
+                    left: Math.min(marquee.x1, marquee.x2),
+                    top: Math.min(marquee.y1, marquee.y2),
+                    width: Math.abs(marquee.x2 - marquee.x1),
+                    height: Math.abs(marquee.y2 - marquee.y1)
+                  }}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -916,6 +1095,40 @@ export default function App() {
               <button className="icon-btn" onClick={() => setSettingsOpen(false)}>×</button>
             </div>
             <div className="modal-body">
+              <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div>
+                    <div className="settings-row-title">界面配色</div>
+                    <div className="settings-row-desc">切换背景主题或自定义强调色</div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span className="mono-dim">强调色</span>
+                    <input
+                      type="color"
+                      className="color-picker-input"
+                      value={accentColor}
+                      onChange={(e) => setAccentColor(e.target.value)}
+                      title="自定义强调色"
+                    />
+                  </div>
+                </div>
+                <div className="theme-swatches">
+                  {THEMES.map((th) => (
+                    <button
+                      key={th.id}
+                      className={`theme-chip ${theme === th.id ? "active" : ""}`}
+                      onClick={() => {
+                        setTheme(th.id);
+                        setAccentColor(th.defaultAccent);
+                      }}
+                    >
+                      <span className="theme-swatch-dot" style={{ background: th.swatch }} />
+                      {th.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="settings-row">
                 <div>
                   <div className="settings-row-title">开机自启</div>
