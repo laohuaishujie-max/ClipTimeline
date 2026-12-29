@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "cliptimeline"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "arboard",
  "base64 0.22.1",

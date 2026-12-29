@@ -111,6 +111,8 @@ export default function App() {
       return true;
     }
   });
+  const uniformLayoutRef = useRef(uniformLayout);
+  useEffect(() => { uniformLayoutRef.current = uniformLayout; }, [uniformLayout]);
   const [theme, setTheme] = useState<string>(() => {
     try { return localStorage.getItem("cliptimeline_theme") || "spacegray"; } catch { return "spacegray"; }
   });
@@ -207,6 +209,7 @@ export default function App() {
       setSelectedId(incoming.id);
       setPlayheadTime(incoming.created_at);
       if (incoming.clip_type === "image" && incoming.thumb_path) loadImages([incoming]);
+      if (uniformLayoutRef.current && vpRef.current) vpRef.current.scrollLeft = 0;
     });
 
     try {
@@ -823,7 +826,8 @@ export default function App() {
                 setUniformLayout((v) => {
                   const next = !v;
                   try { localStorage.setItem("cliptimeline_uniform_layout", next ? "1" : "0"); } catch {}
-                  showToast(next ? "已切换：等宽整齐排列" : "已切换：真实时间比例");
+                  if (next && vpRef.current) vpRef.current.scrollLeft = 0;
+                  showToast(next ? "已切换：等宽排列（最新在最左）" : "已切换：真实时间比例");
                   return next;
                 });
               }}
@@ -987,7 +991,9 @@ export default function App() {
               </div>
 
               {TRACKS.map((track) => {
-                const laneClips = visibleClips.filter((c) => c.clip_type === track.id);
+                const rawLaneClips = visibleClips.filter((c) => c.clip_type === track.id);
+                // In uniform layout, show NEWEST first on the left so all 5 tracks' latest items align at x=0!
+                const laneClips = uniformLayout ? [...rawLaneClips].reverse() : rawLaneClips;
                 const desired = track.id === "image" ? 172 : 148;
                 const positioned = uniformLayout
                   ? laneClips.map((c, idx) => ({ c, x: 16 + idx * (uniformCardW + uniformGap), w: uniformCardW }))
